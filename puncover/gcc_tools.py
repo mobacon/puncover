@@ -3,6 +3,8 @@ import os
 import re
 import subprocess
 
+from puncover import elf_symbols
+
 
 class GCCTools:
     def __init__(self, gcc_base_filename):
@@ -50,11 +52,16 @@ class GCCTools:
         return [line.decode() for line in proc.stdout.readlines()]
 
     def get_assembly_lines(self, elf_file):
-        return self.gcc_tool_lines("objdump", ["-dslw", elf_file.name], elf_file.parents[0])
+        # -d disassemble, -l interleave source-line info, -w wide format.
+        # We dropped -s (full section hex dump) — it adds ~3x output volume of
+        # data parse_assembly_text never uses.
+        return self.gcc_tool_lines("objdump", ["-dlw", elf_file.name], elf_file.parents[0])
 
-    def get_size_lines(self, elf_file):
-        # http://linux.die.net/man/1/nm
-        return self.gcc_tool_lines("nm", ["-Sl", elf_file.name], elf_file.parents[0])
+    def get_symbols(self, elf_file):
+        # Replaces the historical `nm -Sl` invocation. nm -l was very slow
+        # (per-symbol DWARF walks via libbfd, see issue #101); pyelftools reads
+        # the symbol table and walks DWARF in a single in-process pass.
+        return elf_symbols.read_symbols(str(elf_file))
 
     # See https://blog.flameeyes.eu/2010/06/c-name-demangling/ for context
     #

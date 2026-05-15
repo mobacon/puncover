@@ -82,6 +82,9 @@ class StubGccTool:
 
     indirect_call_pattern = None
 
+    def get_symbols(self, elf_file):
+        return iter(())
+
 
 class Collector:
     def __init__(self, gcc_tools):
@@ -156,49 +159,6 @@ class Collector:
 
         self.symbols[int_address] = sym
         return sym
-
-    # 00000550 00000034 T main	/Users/behrens/Documents/projects/pebble/puncover/puncover/build/../src/puncover.c:25
-    if os.name == "nt":
-        parse_size_line_re = re.compile(
-            r"^([\da-f]{8,16})\s+([\da-f]{8,16})\s+(.)\s+(\w+)(\s+([a-zA-Z]:.+)):(\d+)?"
-        )
-    else:
-        parse_size_line_re = re.compile(
-            r"^([\da-f]{8,16})\s+([\da-f]{8,16})\s+(.)\s+(\w+)(\s+([^:]+):(\d+))?"
-        )
-
-    def parse_size_line(self, line):
-        # print(line)
-        match = self.parse_size_line_re.match(line)
-        if not match:
-            return False
-
-        addr = match.group(1)
-        size = int(match.group(2), 16)
-        type = match.group(3)
-        name = match.group(4)
-        if match.group(5):
-            file = match.group(6)
-            line = int(match.group(7))
-        else:
-            file = None
-            line = None
-
-        types = {
-            "A": TYPE_FUNCTION,
-            "T": TYPE_FUNCTION,
-            "W": TYPE_FUNCTION,
-            "D": TYPE_VARIABLE,
-            "B": TYPE_VARIABLE,
-            "R": TYPE_VARIABLE,
-            "V": TYPE_VARIABLE,
-        }
-
-        self.add_symbol(
-            name, address=addr, size=size, file=file, line=line, type=types.get(type.upper(), None)
-        )
-
-        return True
 
     # 00000098 <pbl_table_addr>:
     # 00000098 <pbl_table_addr.constprop.0>:
@@ -397,8 +357,15 @@ class Collector:
         print("parsing ELF at %s" % elf_file)
 
         self.parse_assembly_text("".join(self.gcc_tools.get_assembly_lines(elf_file)))
-        for line in self.gcc_tools.get_size_lines(elf_file):
-            self.parse_size_line(line)
+        for record in self.gcc_tools.get_symbols(elf_file):
+            self.add_symbol(
+                record["name"],
+                address=record["address"],
+                size=record["size"],
+                file=record["file"],
+                line=record["line"],
+                type=record["type"],
+            )
 
         self.elf_mtime = os.path.getmtime(elf_file)
 

@@ -15,15 +15,34 @@ class TestCollector(unittest.TestCase):
     def test_left_strip_from_list(self):
         self.assertEqual(left_strip_from_list(["  a", "   b"]), ["a", " b"])
 
-    def test_parses_function_line(self):
+    def _add_record(self, c, **kwargs):
+        kwargs.setdefault("file", None)
+        kwargs.setdefault("line", None)
+        c.add_symbol(
+            kwargs["name"],
+            address=kwargs["address"],
+            size=kwargs["size"],
+            file=kwargs["file"],
+            line=kwargs["line"],
+            type=kwargs["type"],
+        )
+
+    def test_adds_function_record(self):
         c = Collector(None)
         file_path = (
             "/Users/behrens/Documents/projects/pebble/puncover/puncover/build/../src/puncover.c"
         )
         if os.name == "nt":
             file_path = "C:\\" + file_path[1:]
-        line = "00000550 00000034 T main	" + file_path + ":25"
-        self.assertTrue(c.parse_size_line(line))
+        self._add_record(
+            c,
+            name="main",
+            address="00000550",
+            size=52,
+            type="function",
+            file=file_path,
+            line=25,
+        )
         self.assertDictEqual(
             c.symbols,
             {
@@ -39,13 +58,20 @@ class TestCollector(unittest.TestCase):
             },
         )
 
-    def test_parses_variable_line_from_initialized_data_section(self):
+    def test_adds_variable_record_from_initialized_data_section(self):
         c = Collector(None)
         file_path = "/Users/behrens/Documents/projects/pebble/puncover/pebble/build/puncover.c"
         if os.name == "nt":
             file_path = "C:\\" + file_path[1:]
-        line = "00000968 000000c8 D foo " + file_path + ":15"
-        self.assertTrue(c.parse_size_line(line))
+        self._add_record(
+            c,
+            name="foo",
+            address="00000968",
+            size=200,
+            type="variable",
+            file=file_path,
+            line=15,
+        )
         self.assertDictEqual(
             c.symbols,
             {
@@ -61,41 +87,26 @@ class TestCollector(unittest.TestCase):
             },
         )
 
-    def test_parses_variable_line_from_uninitialized_data_section(self):
+    def test_adds_variable_record_without_location(self):
         c = Collector(None)
-        file_path = (
-            "/Users/behrens/Documents/projects/pebble/puncover/pebble/build/../src/puncover.c"
+        self._add_record(
+            c,
+            name="some_double_value",
+            address="00000a38",
+            size=8,
+            type="variable",
         )
-        if os.name == "nt":
-            file_path = "C:\\" + file_path[1:]
-        line = "00000a38 00000008 b some_double_value	" + file_path + ":17"
-        self.assertTrue(c.parse_size_line(line))
         self.assertDictEqual(
             c.symbols,
             {
                 0x00000A38: {
                     "name": "some_double_value",
-                    "base_file": "puncover.c",
-                    "path": pathlib.Path(file_path),
                     "address": "00000a38",
-                    "line": 17,
                     "size": 8,
                     "type": "variable",
                 }
             },
         )
-
-    def test_ignores_incomplete_size_line_1(self):
-        c = Collector(None)
-        line = "0000059c D __dso_handle"
-        self.assertFalse(c.parse_size_line(line))
-        self.assertDictEqual(c.symbols, {})
-
-    def test_ignores_incomplete_size_line_2(self):
-        c = Collector(None)
-        line = "U __preinit_array_end"
-        self.assertFalse(c.parse_size_line(line))
-        self.assertDictEqual(c.symbols, {})
 
     def test_parses_assembly(self):
         assembly = """
