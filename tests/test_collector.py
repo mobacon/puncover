@@ -140,7 +140,7 @@ __aeabi_dmul():
         self.assertTrue(0x0000009C in c.symbols)
         self.assertEqual(c.symbols[0x0000009C]["name"], "__aeabi_dmul")
         self.assertTrue(0x00000098 in c.symbols)
-        self.assertEqual(c.symbols[0x00000098]["name"], "pbl_table_addr")
+        self.assertEqual(c.symbols[0x00000098]["name"], "pbl_table_addr.constprop.0")
 
     def test_parses_assembly_and_ignores_c(self):
         assembly = """
@@ -183,6 +183,77 @@ $d():
         self.assertEqual(c.symbols[0x000034FC]["name"], "window_raw_click_subscribe")
         # print "\n".join(c.symbols["000034fc"]["asm"])
         self.assertEqual(len(c.symbols[0x000034FC]["asm"]), 8)
+
+    def test_elf_function_extent_preserves_internal_labels(self):
+        c = Collector(None)
+        boot_go = c.add_symbol("boot_go", "08005b84", size=36, type=collector.TYPE_FUNCTION)
+        c.add_symbol("context_boot_go", "08005918", size=620, type=collector.TYPE_FUNCTION)
+        c.add_symbol("boot_state_clear", "08005cec", size=8, type=collector.TYPE_FUNCTION)
+        assembly = """
+08005b84 <boot_go>:
+D:/project/loader.c:2571
+ 8005b84:       b538            push    {r3, r4, r5, lr}
+08005b90 <FIH_LABEL_FIH_CALL_START_1908>:
+ 8005b94:       f7ff fec0       bl      8005918 <context_boot_go>
+08005b9a <FIH_LABEL_FIH_CALL_END_1924>:
+ 8005b9c:       f000 f8a6       bl      8005cec <boot_state_clear>
+ 8005ba2:       bd38            pop     {r3, r4, r5, pc}
+08005ba8 <next_function>:
+ 8005ba8:       4770            bx      lr
+"""
+        self.assertEqual(c.parse_assembly_text(assembly), 2)
+        c.enhance_function_size_from_assembly()
+        c.enhance_call_tree()
+        self.assertEqual(boot_go[collector.SIZE], 36)
+        self.assertEqual(
+            [f[collector.NAME] for f in boot_go[collector.CALLEES]],
+            ["context_boot_go", "boot_state_clear"],
+        )
+        self.assertIsNone(c.symbol_by_addr("08005b90"))
+        self.assertIsNone(c.symbol_by_addr("08005b9a"))
+        self.assertIsNotNone(c.symbol_by_addr("08005ba8"))
+
+    def test_parse_elf_loads_symbols_before_assembly(self):
+        c = Collector(None)
+        records = [
+            {
+                "name": "function.constprop.0",
+                "address": "00000100",
+                "size": 8,
+                "file": None,
+                "line": None,
+                "type": collector.TYPE_FUNCTION,
+            },
+        ]
+        assembly = [
+            "00000100 <function.constprop.0>:\n",
+            " 100:\tb510      \tpush\t{r4, lr}\n",
+            "00000104 <internal_label>:\n",
+            " 104:\tbd10      \tpop\t{r4, pc}\n",
+        ]
+        with patch.object(c.gcc_tools, "get_symbols", return_value=records):
+            with patch.object(
+                c.gcc_tools, "get_assembly_lines", return_value=assembly, create=True
+            ):
+                c.parse_elf(pathlib.Path(__file__))
+        self.assertEqual(len(c.symbols), 1)
+        symbol = c.symbol_by_addr("100")
+        self.assertEqual(symbol[collector.NAME], "function.constprop.0")
+        self.assertEqual(symbol[collector.SIZE], 8)
+        self.assertEqual(len(symbol[collector.ASM]), 3)
+
+    def test_assembly_label_at_known_function_entry_is_not_merged(self):
+        c = Collector(None)
+        c.add_symbol("outer", "00000100", size=32, type=collector.TYPE_FUNCTION)
+        c.add_symbol("inner", "00000110", size=4, type=collector.TYPE_FUNCTION)
+        self.assertEqual(
+            c.parse_assembly_text(
+                "00000100 <outer>:\n 100:\tb510      \tpush\t{r4, lr}\n"
+                "00000110 <inner>:\n 110:\t4770      \tbx\tlr\n"
+            ),
+            2,
+        )
+        self.assertEqual(c.symbol_by_addr("110")[collector.NAME], "inner")
 
     def test_enhances_assembly(self):
         assembly = """

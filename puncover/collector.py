@@ -162,9 +162,7 @@ class Collector:
 
     # 00000098 <pbl_table_addr>:
     # 00000098 <pbl_table_addr.constprop.0>:
-    parse_assembly_text_function_start_pattern = re.compile(
-        r"^([\da-f]{8,16})\s+<(\.?\w+)(\..*)?>:"
-    )
+    parse_assembly_text_function_start_pattern = re.compile(r"^([\da-f]{8,16})\s+<(.+)>:")
 
     # Accept both POSIX and Windows source paths, regardless of the host OS.
     # A line number may be followed by an objdump discriminator.
@@ -200,6 +198,19 @@ class Collector:
         for line in assembly.split("\n"):
             match = self.parse_assembly_text_function_start_pattern.match(line)
             if match:
+                # A disassembly label is not necessarily a function entry.
+                # Use the known ELF function extent to retain internal labels.
+                current = self.symbol_by_addr(addr) if addr else None
+                label_addr = int(match.group(1), 16)
+                label_symbol = self.symbols.get(label_addr, {})
+                if (
+                    current
+                    and current.get(TYPE) == TYPE_FUNCTION
+                    and int(addr, 16) < label_addr < int(addr, 16) + current.get(SIZE, 0)
+                    and label_symbol.get(TYPE) != TYPE_FUNCTION
+                ):
+                    assembly_lines.append(line)
+                    continue
                 found_symbols += flush_current_symbol()
                 addr = match.group(1)
                 name = match.group(2)
@@ -367,7 +378,8 @@ class Collector:
     def parse_elf(self, elf_file):
         print("parsing ELF at %s" % elf_file)
 
-        self.parse_assembly_text("".join(self.gcc_tools.get_assembly_lines(elf_file)))
+        # Load the symbol table before parsing objdump so function boundaries,
+        # names and sizes are available when internal labels are encountered.
         for record in self.gcc_tools.get_symbols(elf_file):
             self.add_symbol(
                 record["name"],
@@ -378,6 +390,7 @@ class Collector:
                 type=record["type"],
             )
 
+        self.parse_assembly_text("".join(self.gcc_tools.get_assembly_lines(elf_file)))
         self.elf_mtime = os.path.getmtime(elf_file)
 
     def parse_su_dir(self, su_dir):
@@ -514,7 +527,7 @@ class Collector:
 
     def enhance_function_size_from_assembly(self):
         for f in self.all_symbols():
-            if ASM in f:
+            if ASM in f and SIZE not in f:
                 f[SIZE] = sum([self.count_assembly_code_bytes(line) for line in f[ASM]])
 
     def enhance_sibling_symbols(self):
