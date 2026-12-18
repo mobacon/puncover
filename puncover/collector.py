@@ -830,6 +830,9 @@ class Collector:
                     "performs_indirect_call",  # TODO add for manual resolution
                     "stack_size",
                     "stack_qualifiers",
+                    UNRESOLVED_CALLS_IN_CALL_TREE,
+                    MISSING_STACKSIZE_IN_CALL_TREE,
+                    UNBOUND_STACKSIZE_IN_CALL_TREE,
                 ]:
                     non_circular_sym[sym_ele] = sym[sym_ele]
                 elif sym_ele == "name":

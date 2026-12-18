@@ -137,6 +137,18 @@
           "title": "Stack Qualifiers",
           "type": "string"
         },
+        "unresolved_calls_in_call_tree": {
+          "title": "Unresolved Calls In Call Tree",
+          "type": "integer"
+        },
+        "missing_stacksize_in_call_tree": {
+          "title": "Missing Stacksize In Call Tree",
+          "type": "integer"
+        },
+        "unbound_stacksize_in_call_tree": {
+          "title": "Unbound Stacksize In Call Tree",
+          "type": "integer"
+        },
         "disasm": {
           "items": {
             "type": "string"

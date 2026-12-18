@@ -53,6 +53,9 @@ class FunctionSymbol(BaseModel):
     performs_indirect_call: bool | MISSING = MISSING
     stack_size: int | MISSING = MISSING
     stack_qualifiers: str | MISSING = MISSING
+    unresolved_calls_in_call_tree: int | MISSING = MISSING
+    missing_stacksize_in_call_tree: int | MISSING = MISSING
+    unbound_stacksize_in_call_tree: int | MISSING = MISSING
     disasm: list[str] | MISSING = MISSING
     asm: str | MISSING = MISSING
 

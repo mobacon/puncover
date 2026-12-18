@@ -1,5 +1,7 @@
+import io
 import json
 import unittest
+from contextlib import redirect_stdout
 
 from puncover import collector
 from puncover.collector import Collector
@@ -81,3 +83,35 @@ class TestSchemaValidatesOutput(unittest.TestCase):
             "no_tag": {"timestamp": "2024-01-01T00:00:00"},
         }
         Report.model_validate(report_data)
+
+    def test_function_call_tree_diagnostics_are_exported(self):
+        from puncover.backtrace_helper import BacktraceHelper
+
+        cc = Collector(None)
+        caller = cc.add_symbol("caller", "00000100", size=4, type=collector.TYPE_FUNCTION)
+        callee = cc.add_symbol("callee", "00000200", size=4, type=collector.TYPE_FUNCTION)
+        callee[collector.PERFORMS_INDIRECT_CALL] = True
+        callee[collector.STACK_QUALIFIERS] = "dynamic"
+        cc.enhance_call_tree()
+        cc.add_function_call(caller, callee)
+        BacktraceHelper(cc).deepest_callee_tree(caller)
+
+        export = {}
+        output = io.StringIO()
+        with redirect_stdout(output):
+            cc.prepare_report_for_json_export(export)
+
+        self.assertNotIn("unknown key", output.getvalue())
+        exported_caller = next(fn for fn in export["functions"] if fn["name"] == "caller")
+        for key in (
+            collector.UNRESOLVED_CALLS_IN_CALL_TREE,
+            collector.MISSING_STACKSIZE_IN_CALL_TREE,
+            collector.UNBOUND_STACKSIZE_IN_CALL_TREE,
+        ):
+            self.assertEqual(1, exported_caller[key])
+
+        report = Report.model_validate({"build": {"timestamp": "2024-01-01", **export}})
+        caller_model = next(fn for fn in report.root["build"].functions if fn.name == "caller")
+        self.assertEqual(1, caller_model.unresolved_calls_in_call_tree)
+        self.assertEqual(1, caller_model.missing_stacksize_in_call_tree)
+        self.assertEqual(1, caller_model.unbound_stacksize_in_call_tree)
