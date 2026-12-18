@@ -141,7 +141,7 @@ class Collector:
         if size:
             sym[SIZE] = int(size)
         if file:
-            sym[PATH] = pathlib.Path(file)
+            sym[PATH] = self.source_path(file)
             sym[BASE_FILE] = sym[PATH].name
         if line:
             sym[LINE] = line
@@ -166,8 +166,19 @@ class Collector:
         r"^([\da-f]{8,16})\s+<(\.?\w+)(\..*)?>:"
     )
 
-    # /Users/behrens/Documents/projects/pebble/puncover/pebble/build/../src/puncover.c:8
-    parse_assembly_text_c_reference_pattern = re.compile(r"^(/[^:]+)(:(\d+))?")
+    # Accept both POSIX and Windows source paths, regardless of the host OS.
+    # A line number may be followed by an objdump discriminator.
+    parse_assembly_text_c_reference_pattern = re.compile(
+        r"^((?:[A-Za-z]:[\\/]|/)[^\r\n]+?)(?::(\d+)(?:\s+.*)?|\s*)$"
+    )
+
+    @staticmethod
+    def source_path(file):
+        # A Windows ELF or .su file can also be inspected on a POSIX host.
+        path = str(file)
+        if re.match(r"^[A-Za-z]:[\\/]", path):
+            path = pathlib.PureWindowsPath(path).as_posix()
+        return pathlib.Path(path)
 
     def parse_assembly_text(self, assembly):
         # print(assembly)
@@ -201,8 +212,8 @@ class Collector:
                     assembly_lines.append(line)
                 elif file_match and not symbol_file:
                     symbol_file = file_match.group(1)
-                    if file_match.group(3):
-                        symbol_line = int(file_match.group(3))
+                    if file_match.group(2):
+                        symbol_line = int(file_match.group(2))
 
         found_symbols += flush_current_symbol()
         return found_symbols
@@ -219,7 +230,7 @@ class Collector:
         if not match:
             return False
 
-        file = pathlib.Path(match.group(1))
+        file = self.source_path(match.group(1))
 
         # some build systems will emit absolute paths in the .su file, handle that case here by
         # stripping all but the last path segment
@@ -325,7 +336,7 @@ class Collector:
         )
         return False
 
-    windows_path_pattern = re.compile(r"^([a-zA-Z]+)(:)(\\)(.+)$")
+    windows_path_pattern = re.compile(r"^([a-zA-Z])(:)([\\/])(.+)$")
 
     def normalize_files_paths(self, base_dir):
         base_dir = pathlib.Path(base_dir).absolute() if base_dir else pathlib.Path(".")

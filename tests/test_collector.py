@@ -482,6 +482,24 @@ uses_doubles2():
         self.assertEqual("puncover.c", s[collector.BASE_FILE])
         self.assertEqual(19, s[collector.LINE])
 
+    def test_windows_assembly_source_paths(self):
+        for path in ("D:/project/loader.c", r"D:\project\loader.c"):
+            with self.subTest(path=path):
+                c = Collector(None)
+                c.parse_assembly_text(
+                    "08005b84 <boot_go>:\n"
+                    f"{path}:2571 (discriminator 1)\r\n"
+                    " 8005b84:\tb538      \tpush\t{r3, r4, r5, lr}\n"
+                )
+                symbol = c.symbol_by_addr("08005b84")
+                self.assertEqual(symbol[collector.BASE_FILE], "loader.c")
+                self.assertEqual(symbol[collector.LINE], 2571)
+                self.assertEqual(len(symbol[collector.ASM]), 1)
+                self.assertEqual(symbol[collector.PATH], pathlib.Path("D:/project/loader.c"))
+                symbol[collector.DISPLAY_NAME] = "boot_go"
+                self.assertTrue(c.parse_stack_usage_line(f"{path}:2570:1:boot_go\t16\tstatic"))
+                self.assertEqual(symbol[collector.STACK_SIZE], 16)
+
     def test_enhance_sibling_symbols(self):
         c = Collector(None)
         aeabi_drsub = {
