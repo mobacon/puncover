@@ -843,8 +843,7 @@ class Collector:
                 elif sym_ele == "display_name":
                     non_circular_sym["name"] = sym[sym_ele]
                 elif sym_ele == "file":
-                    # TODO why is /-root missing and handle windows paths...
-                    filepath = "/" + str(sym["file"]["path"])
+                    filepath = "/" + sym["file"]["path"].as_posix().lstrip("/")
                     non_circular_sym[sym_ele] = filepath
                 elif sym_ele in ["callees"]:
                     callexs = []
