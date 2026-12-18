@@ -36,8 +36,10 @@ def get_default_port():
     return DEFAULT_PORT if not is_port_in_use(DEFAULT_PORT) else DEFAULT_PORT_FALLBACK
 
 
-def create_builder(gcc_base_filename, elf_file=None, su_dir=None, src_root=None):
-    c = Collector(GCCTools(gcc_base_filename))
+def create_builder(
+    gcc_base_filename, elf_file=None, su_dir=None, src_root=None, verbose_stack_usage=False
+):
+    c = Collector(GCCTools(gcc_base_filename), verbose_stack_usage=verbose_stack_usage)
     if elf_file:
         return ElfBuilder(c, src_root, elf_file, su_dir)
     else:
@@ -100,6 +102,11 @@ def main():
     )
     parser.add_argument("--src_root", "--src-root", help="location of your sources")
     parser.add_argument("--build_dir", "--build-dir", help="location of your build output")
+    parser.add_argument(
+        "--verbose-stack-usage",
+        action="store_true",
+        help="show individual unmatched stack-usage entries instead of only a summary",
+    )
     parser.add_argument("--debug", action="store_true", help="enable Flask debugger")
     parser.add_argument(
         "--port",
@@ -180,7 +187,11 @@ def main():
         exit(1)
 
     builder = create_builder(
-        args.gcc_tools_base, elf_file=elf_file, src_root=args.src_root, su_dir=args.build_dir
+        args.gcc_tools_base,
+        elf_file=elf_file,
+        src_root=args.src_root,
+        su_dir=args.build_dir,
+        verbose_stack_usage=args.verbose_stack_usage,
     )
     builder.build_if_needed()
 

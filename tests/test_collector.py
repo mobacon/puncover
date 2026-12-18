@@ -1,5 +1,6 @@
 import os
 import pathlib
+import tempfile
 import unittest
 
 from mock import patch
@@ -468,6 +469,43 @@ $t():
         self.assertFalse(c.parse_stack_usage_line("foo.c:10:1:foo.isra.1\t64\tstatic"))
         self.assertFalse(c.parse_stack_usage_line("foo.c:10:1:foo.constprop\t64\tstatic"))
         self.assertNotIn(collector.STACK_SIZE, clone)
+
+    def test_stack_usage_unmatched_entries_are_summarized(self):
+        c = Collector(None)
+        matched = c.add_symbol("kept", "00000100", file="foo.c", type="function")
+        missing = c.add_symbol("missing", "00000200", file="foo.c", type="function")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pathlib.Path(tmpdir, "foo.su").write_text(
+                "foo.c:10:1:kept\t0\tstatic\n"
+                "foo.c:20:1:discarded\t32\tstatic\n"
+                "foo.c:30:1:also_discarded\t16\tstatic\n",
+                encoding="utf-8",
+            )
+            with patch("puncover.collector.warning") as warn:
+                c.parse_su_dir(tmpdir)
+                self.assertEqual(warn.call_count, 2)
+                self.assertIn("2 stack-usage entries", warn.call_args_list[0][0][0])
+                self.assertIn("1/2 ELF functions", warn.call_args_list[1][0][0])
+            self.assertEqual(matched[collector.STACK_SIZE], 0)
+            self.assertNotIn(collector.STACK_SIZE, missing)
+            c.reset()
+            self.assertEqual(c.unmatched_stack_usage_count, 0)
+
+    def test_verbose_stack_usage_reports_unmatched_entry(self):
+        c = Collector(None, verbose_stack_usage=True)
+        with patch("puncover.collector.warning") as warn:
+            self.assertFalse(c.parse_stack_usage_line("foo.c:10:1:unused\t16\tstatic"))
+            warn.assert_called_once()
+            self.assertIn("foo.c:10:unused", warn.call_args[0][0])
+
+    def test_ambiguous_stack_usage_warns_without_verbose(self):
+        c = Collector(None)
+        c.add_symbol("foo.isra.0", "00000100", file="foo.c", line=10)
+        c.add_symbol("foo.isra.1", "00000200", file="foo.c", line=10)
+        with patch("puncover.collector.warning") as warn:
+            self.assertFalse(c.parse_stack_usage_line("foo.c:10:1:foo.isra\t32\tstatic"))
+            warn.assert_called_once()
+            self.assertIn("Ambiguous stack-usage entry", warn.call_args[0][0])
 
     def test_display_names_match(self):
         c = Collector(None)

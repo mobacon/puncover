@@ -87,7 +87,7 @@ class StubGccTool:
 
 
 class Collector:
-    def __init__(self, gcc_tools):
+    def __init__(self, gcc_tools, verbose_stack_usage=False):
         if gcc_tools is None:
             self.gcc_tools = StubGccTool()
         else:
@@ -98,8 +98,11 @@ class Collector:
         self.symbols_by_qualified_name = None
         self.symbols_by_name = None
         self.user_defined_stack_report = None
+        self.verbose_stack_usage = verbose_stack_usage
+        self.unmatched_stack_usage_count = 0
 
     def reset(self):
+        self.unmatched_stack_usage_count = 0
         self.symbols = {}
         self.file_elements = {}
         self.symbols_by_qualified_name = None
@@ -362,7 +365,8 @@ class Collector:
                 if s.get(LINE) == line
                 and (not (s.get(NAME) or s.get(DISPLAY_NAME)) or symbol_name == "0")
             ]
-        if len(matches) > 1:
+        ambiguous = len(matches) > 1
+        if ambiguous:
             matches = [s for s in matches if s.get(LINE) == line]
         if len(matches) == 1:
             symbol = matches[0]
@@ -370,15 +374,14 @@ class Collector:
             symbol[STACK_QUALIFIERS] = stack_qualifier
             return True
 
-        # when a i.e. a function is compiled into the object file, but unused
-        # then during the complilation it is mentioned in the .su file,
-        # later during linking the function may be optimized out and not get into the final .elf
-        # TODO this causes many warnings for fw optimizing during linking,
-        # as long as each function in the ELF gets a .su value maybe this does not need to
-        # generate a warning for symbols not in the ELF, which are mentioned here?
-        warning(
-            f"Couldn't find symbol for {base_file_name}:{line}:{symbol_name}) - may be optimized out?"
-        )
+        self.unmatched_stack_usage_count += 1
+        # The linker can discard functions which still have entries in .su files.
+        # Summarize unmatched records, but always report ambiguous assignments.
+        location = f"{base_file_name}:{line}:{symbol_name}"
+        if ambiguous:
+            warning(f"Ambiguous stack-usage entry for {location}; no unique ELF symbol")
+        elif self.verbose_stack_usage:
+            warning(f"Couldn't find symbol for {location} - may be optimized out?")
         return False
 
     windows_path_pattern = re.compile(r"^([a-zA-Z])(:)([\\/])(.+)$")
@@ -450,8 +453,19 @@ class Collector:
 
         if su_dir:
             print("parsing stack usages starting at %s" % su_dir)
+            self.unmatched_stack_usage_count = 0
             for line in get_stack_usage_lines(su_dir):
                 self.parse_stack_usage_line(line)
+            if self.unmatched_stack_usage_count:
+                warning(
+                    f"{self.unmatched_stack_usage_count} stack-usage entries could not be "
+                    "assigned to ELF symbols (e.g. discarded functions). "
+                    "Use --verbose-stack-usage for details."
+                )
+            functions = self.all_functions()
+            missing = sum(STACK_SIZE not in f for f in functions)
+            if missing:
+                warning(f"{missing}/{len(functions)} ELF functions have no stack-usage data.")
 
     def sorted_by_size(self, symbols):
         return sorted(symbols, key=lambda k: k.get("size", 0), reverse=True)

@@ -47,6 +47,13 @@ This tells GCC to generate stack usage files (.su) for each compilation unit.
 
 For puncover to evaluate these .su files the `--build_dir` option needs to point to the build folder of the firmware.
 
+Stack-usage entries which cannot be assigned to an ELF symbol are summarized, as
+the linker may have discarded the corresponding functions.
+Use `--verbose-stack-usage` to see individual unmatched entries.
+Ambiguous assignments are always reported, as is the number of ELF functions
+without stack-usage data.
+These diagnostics do not establish that a calculated call-tree stack size is complete.
+
 ### Report export and non-interactive usage
 
 To monitor firmware changes in CI it can be useful to run puncover and save a

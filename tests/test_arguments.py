@@ -200,6 +200,12 @@ class TestArguments(unittest.TestCase):
             call_args = env.create_builder.call_args
             self.assertEqual(call_args[1]["su_dir"], "/path/to/build")
 
+    def test_verbose_stack_usage_argument(self):
+        test_args = ["puncover", "--elf", "/path/to/file.elf", "--verbose-stack-usage"]
+        with self._patched_main(test_args) as env:
+            main()
+            self.assertTrue(env.create_builder.call_args[1]["verbose_stack_usage"])
+
     def test_host_argument(self):
         """Test that --host argument works."""
         test_args = [
