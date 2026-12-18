@@ -324,17 +324,51 @@ class Collector:
         simplified_b = self.display_name_simplified(b)
         return simplified_a == simplified_b
 
+    gcc_clone_number_pattern = re.compile(r"(\.(?:constprop|isra|part))\.\d+$")
+
     def add_stack_usage(self, base_file_name, line, symbol_name, stack_size, stack_qualifier):
         basename_symbols = [
-            s for s in self.symbols.values() if s.get(BASE_FILE, None) == base_file_name
+            s
+            for s in self.symbols.values()
+            if s.get(BASE_FILE) == base_file_name and s.get(TYPE) != TYPE_VARIABLE
         ]
-        for symbol in basename_symbols:
-            if symbol.get(LINE, None) == line or self.display_names_match(
-                symbol_name, symbol.get(DISPLAY_NAME, None)
-            ):
-                symbol[STACK_SIZE] = stack_size
-                symbol[STACK_QUALIFIERS] = stack_qualifier
-                return True
+        # Prefer exact names over source lines, as several clones can share a line.
+        matches = [s for s in basename_symbols if symbol_name in (s.get(NAME), s.get(DISPLAY_NAME))]
+        if not matches:
+            matches = [
+                s
+                for s in basename_symbols
+                if self.display_names_match(symbol_name, s.get(DISPLAY_NAME))
+            ]
+        if not matches:
+            # GCC may omit the final clone number in .su files. Match only
+            # that difference, never different numbered clones or clone kinds.
+            matches = [
+                s
+                for s in basename_symbols
+                if any(
+                    name
+                    and self.gcc_clone_number_pattern.sub(r"\1", name) == symbol_name
+                    and name != symbol_name
+                    for name in (s.get(NAME), s.get(DISPLAY_NAME))
+                )
+            ]
+        if not matches:
+            # A source line alone does not distinguish an optimized-out function
+            # from a surviving clone. Keep the fallback only for unnamed entries.
+            matches = [
+                s
+                for s in basename_symbols
+                if s.get(LINE) == line
+                and (not (s.get(NAME) or s.get(DISPLAY_NAME)) or symbol_name == "0")
+            ]
+        if len(matches) > 1:
+            matches = [s for s in matches if s.get(LINE) == line]
+        if len(matches) == 1:
+            symbol = matches[0]
+            symbol[STACK_SIZE] = stack_size
+            symbol[STACK_QUALIFIERS] = stack_qualifier
+            return True
 
         # when a i.e. a function is compiled into the object file, but unused
         # then during the complilation it is mentioned in the .su file,

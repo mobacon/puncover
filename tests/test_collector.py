@@ -438,6 +438,37 @@ $t():
         }
         self.assertTrue(c.parse_stack_usage_line(line))
 
+    def test_stack_usage_matches_unnumbered_clone(self):
+        c = Collector(None)
+        original = c.add_symbol("foo", "00000100", file="loader.c", line=544)
+        clone = c.add_symbol("foo.constprop.0", "00000200", file="loader.c", line=545)
+        self.assertTrue(c.parse_stack_usage_line("loader.c:544:1:foo.constprop\t32\tstatic"))
+        self.assertEqual(clone[collector.STACK_SIZE], 32)
+        self.assertNotIn(collector.STACK_SIZE, original)
+
+    def test_stack_usage_prefers_exact_clone_name(self):
+        c = Collector(None)
+        clone0 = c.add_symbol("foo.isra.0", "00000100", file="foo.c", line=10)
+        clone1 = c.add_symbol("foo.isra.1", "00000200", file="foo.c", line=10)
+        self.assertTrue(c.parse_stack_usage_line("foo.c:10:1:foo.isra.1\t64\tstatic"))
+        self.assertEqual(clone1[collector.STACK_SIZE], 64)
+        self.assertNotIn(collector.STACK_SIZE, clone0)
+
+    def test_stack_usage_rejects_ambiguous_clones(self):
+        c = Collector(None)
+        clone0 = c.add_symbol("foo.isra.0", "00000100", file="foo.c", line=10)
+        clone1 = c.add_symbol("foo.isra.1", "00000200", file="foo.c", line=10)
+        self.assertFalse(c.parse_stack_usage_line("foo.c:10:1:foo.isra\t64\tstatic"))
+        self.assertNotIn(collector.STACK_SIZE, clone0)
+        self.assertNotIn(collector.STACK_SIZE, clone1)
+
+    def test_stack_usage_does_not_match_unrelated_clone(self):
+        c = Collector(None)
+        clone = c.add_symbol("foo.isra.0", "00000100", file="foo.c", line=10)
+        self.assertFalse(c.parse_stack_usage_line("foo.c:10:1:foo.isra.1\t64\tstatic"))
+        self.assertFalse(c.parse_stack_usage_line("foo.c:10:1:foo.constprop\t64\tstatic"))
+        self.assertNotIn(collector.STACK_SIZE, clone)
+
     def test_display_names_match(self):
         c = Collector(None)
 
