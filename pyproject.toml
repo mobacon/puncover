@@ -19,6 +19,12 @@ dynamic = ["classifiers"]
 [project.scripts]
 puncover = "puncover.puncover:main"
 
+[project.optional-dependencies]
+cikit = ["cikit>=0.7.0,<0.8; python_version >= '3.12'"]
+
+[project.entry-points."cikit.commands"]
+puncover = "puncover.ci_commands"
+
 [dependency-groups]
 dev = [
     "codecov==2.1.13",
