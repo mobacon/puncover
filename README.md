@@ -65,6 +65,21 @@ distinguishing entry to save more than one report in one file also add a report
 tag `--report-tag $COMMIT_FEATURE`. The report is saved under this tag as an
 object entry.
 
+### Optional cikit integration
+
+With Python 3.12 or newer, install Puncover with its optional `cikit` extra.
+For development from this repository, use `uv sync --extra cikit`.
+In the consuming project, install Puncover and cikit in the same environment.
+
+```bash
+cikit --name firmware puncover --elf build/app.elf --build-dir build --function main:::16384
+```
+
+Use `--gcc-tools-base` if the GCC tools are not on PATH.
+The command registers a fresh `puncover.json` metadata artifact for the active run.
+Stack budget evaluation and RST reports are not yet implemented.
+
+
 ## Running Tests Locally
 
 ### Setup
