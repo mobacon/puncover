@@ -58,9 +58,19 @@ def generate(env, args):
 def run(env, status, args):
     """Execute the analysis in a cikit section."""
     from cikit import CiSection
+    from cikit.errors import CiToolsError
+
+    from puncover.ci_commands._metrics import evaluate
 
     with CiSection("Analyze ELF and stack usage", status=status):
-        generate(env, args)
+        artifact = generate(env, args)
+
+    with CiSection("Evaluate stack usage", status=status):
+        report = json.loads(artifact.path.read_text(encoding="utf-8"))["no_tag"]
+        metrics, errors = evaluate(report, args.function)
+        env.data_update(metrics)
+        if errors:
+            raise CiToolsError("; ".join(errors))
 
 
 def command(args):
