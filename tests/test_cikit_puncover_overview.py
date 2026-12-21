@@ -146,13 +146,66 @@ class TestPuncoverOverview(unittest.TestCase):
         self.assertEqual(csv_rows[1]["stack_usage_bytes"], "14184")
         rendered = rst.path.read_text(encoding="utf-8")
         for value in ("Crypto comparison", "**Incomplete**", "n/a", "14184",
-                      ":doc:`lto-on", ":download:`JSON", "puncover_overview.csv",
+                      ":doc:`lto-on", ":download:`lto-off", "puncover_overview.csv",
                       "     - Within estimate", "     - Not set",
                       "Interpreting the results", "not a safety guarantee",
                       "They are not verified safety margins."):
             self.assertIn(value, rendered)
         # Repeated generation must not treat overview JSON as an input report.
         self.assertEqual(len(puncover_overview.collect(self.env)[0]), 2)
+        self.assertIn("     - Limit [B]", rendered)
+        self.assertNotIn("**Stack budget:", rendered)
+        self.assertNotIn("     - Estimated reserve [B]", rendered)
+        self.assertNotIn("     - Diagnostics", rendered)
+        self.assertNotIn("     - JSON", rendered)
+        self.assertEqual(csv_rows[1]["stack_reserve_bytes"], "2200")
+        self.assertEqual(csv_rows[1]["stack_missing_sizes"], "1")
+
+    def test_compact_overview_with_shared_stack_limit(self):
+        for run, usage in (("lto-on", 14184), ("lto-off", 13920)):
+            self.env.add(run, "puncover.json", _report("main", usage, 102400, missing=True),
+                         ArtifactType.METADATA)
+        self.env.add("lto-on", "report.rst", "Individual report", ArtifactType.RST)
+        args = argparse.Namespace(run=[], function=["main"], report_title=None)
+        rendered = puncover_overview.generate(self.env, args).path.read_text(encoding="utf-8")
+        self.assertIn("**Stack budget: 100 KiB (102400 B)**", rendered)
+        self.assertIn("   * - Run\n     - Stack [B]\n     - Usage [%]\n"
+                      "     - Budget\n     - Analysis", rendered)
+        self.assertNotIn("     - Limit [B]", rendered)
+        self.assertNotIn("     - Diagnostics", rendered)
+        self.assertIn(":doc:`lto-on", rendered)
+        self.assertIn(":download:`lto-off", rendered)
+        self.assertIn("     - 13.85", rendered)
+        self.assertIn("     - **Incomplete**", rendered)
+        self.assertIn("Interpreting the results", rendered)
+
+    def test_distinct_limits_remain_visible_per_run(self):
+        self.env.add("a", "puncover.json", _report("main", 20, 100), ArtifactType.METADATA)
+        self.env.add("b", "puncover.json", _report("main", 30, 200), ArtifactType.METADATA)
+        args = argparse.Namespace(run=[], function=["main"], report_title=None)
+        rendered = puncover_overview.generate(self.env, args).path.read_text(encoding="utf-8")
+        self.assertNotIn("**Stack budget:", rendered)
+        self.assertIn("     - Limit [B]", rendered)
+        self.assertIn("     - 20\n     - 100\n     - 20.0", rendered)
+        self.assertIn("     - 30\n     - 200\n     - 15.0", rendered)
+
+    def test_common_limit_is_per_function_and_requires_all_runs(self):
+        for limits, expected in (([100, 100], 100), ([100, 200], None),
+                                 ([100, None], None), ([None, None], None), ([], None)):
+            rows = [{"stack_limit_bytes": limit} for limit in limits]
+            self.assertEqual(puncover_overview._common_limit(rows), expected)
+        for run, usage in (("a", 20), ("b", 30)):
+            report = json.loads(_report("main", usage, 100))
+            other = json.loads(_report("boot_go", usage + 1, 200))["no_tag"]
+            other["functions"][0]["address"] = 2
+            report["no_tag"]["functions"].extend(other["functions"])
+            report["no_tag"]["stack_report"].update(other["stack_report"])
+            self.env.add(run, "puncover.json", json.dumps(report), ArtifactType.METADATA)
+        args = argparse.Namespace(run=[], function=[], report_title=None)
+        rendered = puncover_overview.generate(self.env, args).path.read_text(encoding="utf-8")
+        self.assertIn("**Stack budget: 100 B**", rendered)
+        self.assertIn("**Stack budget: 200 B**", rendered)
+        self.assertNotIn("     - Limit [B]", rendered)
 
     def test_individual_report_explains_statuses_and_diagnostics(self):
         self.env.name = "individual"

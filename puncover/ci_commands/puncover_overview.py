@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 
 from puncover.ci_commands._metrics import evaluate
 from puncover.ci_commands._report import (
-    _analysis_status, _budget_status, _cycle_status, _escape, _interpretation_block, _value,
+    _analysis_status, _budget_status, _escape, _interpretation_block, _value,
 )
 from puncover.ci_commands.puncover import REPORT_FILENAME
 
@@ -123,19 +123,10 @@ def collect(env, selected_runs=(), selected_functions=()):
     return rows, artifacts
 
 
-def _diagnostics(row):
-    """Format known analysis gaps for the overview table."""
-    complete = row["stack_analysis_complete"]
-    if complete is None:
-        return "Unavailable", "n/a"
-    details = (
-        f"Missing: {_value(row['stack_missing_sizes'])}; "
-        f"Unresolved: {_value(row['stack_unresolved_calls'])}; "
-        f"Unbounded: {_value(row['stack_unbounded_sizes'])}; "
-        f"Cycle: {_cycle_status(row['stack_cycle_detected'])}"
-    )
-    status = _analysis_status(complete)
-    return status if complete else f"**{status}**", details
+def _common_limit(rows):
+    """Return a shared configured limit only when every run has that limit."""
+    limits = {row["stack_limit_bytes"] for row in rows}
+    return next(iter(limits)) if len(limits) == 1 and None not in limits else None
 
 
 def _write_rst(env, path, rows, reports, exports, title):
@@ -154,44 +145,43 @@ def _write_rst(env, path, rows, reports, exports, title):
     document.append(
         "Incomplete analyses contain known gaps. Unavailable values are shown as n/a, not zero."
     )
-    headers = [
-        "Run",
-        "Stack estimate [B]",
-        "Limit [B]",
-        "Estimated reserve [B]",
-        "Estimated usage [%]",
-        "Budget",
-        "Analysis",
-        "Diagnostics",
-        "JSON",
-    ]
+    document.append("")
+    document.append("Run names link to individual reports or, if unavailable, original JSON reports.")
+    document.append("Detailed metrics and diagnostics are included in the CSV and JSON exports.")
     for function in dict.fromkeys(row["function"] for row in rows):
+        function_rows = [row for row in rows if row["function"] == function]
+        common_limit = _common_limit(function_rows)
         block = RstBlock(_escape(function))
+        headers = ["Run", "Stack [B]"]
+        if common_limit is None:
+            headers.append("Limit [B]")
+        else:
+            budget_text = f"{common_limit} B"
+            if common_limit % 1024 == 0:
+                budget_text = f"{common_limit // 1024} KiB ({budget_text})"
+            block.extend([f"**Stack budget: {budget_text}**", ""])
+        headers.extend(["Usage [%]", "Budget", "Analysis"])
         block.extend([".. list-table::", "   :header-rows: 1", ""])
         block.extend(["   * - " + headers[0], *["     - " + header for header in headers[1:]]])
-        for row in rows:
-            if row["function"] != function:
-                continue
+        for row in function_rows:
             run = row["run"]
             label = _escape(run)
             if run in individual:
                 report_path = paths.report_path(individual[run]).with_suffix("").as_posix()
                 label = f":doc:`{label} </{report_path}>`"
-            complete, diagnostics = _diagnostics(row)
-            budget = _budget_status(row["stack_budget_exceeded"], row["stack_analysis_complete"])
+            else:
+                label = f":download:`{label} <{paths.rst_artifact(reports[run])}>`"
+            complete = row["stack_analysis_complete"]
+            analysis = _analysis_status(complete)
+            if complete is False:
+                analysis = f"**{analysis}**"
+            budget = _budget_status(row["stack_budget_exceeded"], complete)
             if budget == "Exceeded":
                 budget = f"**{budget}**"
-            source = f":download:`JSON <{paths.rst_artifact(reports[run])}>`"
-            values = [
-                _value(row["stack_usage_bytes"]),
-                _value(row["stack_limit_bytes"]),
-                _value(row["stack_reserve_bytes"]),
-                _value(row["stack_usage_percent"]),
-                budget,
-                complete,
-                diagnostics,
-                source,
-            ]
+            values = [_value(row["stack_usage_bytes"])]
+            if common_limit is None:
+                values.append(_value(row["stack_limit_bytes"]))
+            values.extend([_value(row["stack_usage_percent"]), budget, analysis])
             block.extend(["   * - " + label, *["     - " + value for value in values]])
         document.add_block(block)
 

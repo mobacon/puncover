@@ -105,6 +105,10 @@ Use repeatable `--run` and `--function` options to restrict the comparison.
 The overview must use a separate run alias from its input analyses.
 It reads the original JSON reports from the local cikit artifact registry and does not rebuild or analyze ELF files.
 It registers `overview.rst`, `puncover_overview.csv`, and `puncover_overview.json` with estimates, budgets, reserves, utilization and analysis diagnostics.
+The RST overview uses compact per-function tables with stack estimate, utilization, budget and analysis status.
+A common stack limit is shown above the table; different or missing limits are shown per run.
+Run names link to individual RST reports or to the original JSON when no individual report is registered.
+Detailed reserve values and diagnostics remain available in the individual reports and the CSV and JSON exports.
 Missing function reports appear as unavailable and are not treated as zero stack usage.
 Budget violations and incomplete analyses are retained in the overview without failing the aggregation itself.
 If the input runs were executed in different CI jobs, restore their registered artifacts before generating the overview.
