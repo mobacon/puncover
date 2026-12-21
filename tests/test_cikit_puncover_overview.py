@@ -1,0 +1,162 @@
+"""Regression tests for the optional Puncover overview command.
+
+Author:
+    Sven Schlender
+Date:
+    2026-12-21
+"""
+
+import argparse
+import csv
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from puncover.ci_commands import puncover_overview
+
+try:
+    from cikit.artifacts import Artifact, ArtifactRegistry, ArtifactType
+    from cikit.errors import CiToolsError
+except ImportError:
+    HAS_CIKIT = False
+else:
+    HAS_CIKIT = True
+
+
+class FakeEnv:
+    """Minimal local artifact registry for simulated analysis runs."""
+
+    def __init__(self, root):
+        self.name = "puncover_overview"
+        self.root = root / "public"
+        self.root.mkdir()
+        self.registry = ArtifactRegistry(root / "registry", self.root)
+
+    def add(self, run, name, content, artifact_type):
+        path = self.root / run / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        artifact = Artifact(path, name, artifact_type, run)
+        return self.registry.add(artifact)
+
+    def get_artifacts(self, run=None, artifact_type=None):
+        return self.registry.get(run=run, artifact_type=artifact_type)
+
+    def copy_artifact(self, path, artifact_type):
+        target = self.root / self.name / path.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
+        artifact = Artifact(target, target.name, artifact_type, self.name)
+        return self.registry.add(artifact)
+
+
+def _report(name, usage, limit=None, missing=False):
+    """Build a compact representative JSON report for one requested function."""
+    entry = {"max_static_stack_size": usage, "call_stack": []}
+    if limit is not None:
+        entry["max_stack_size"] = limit
+    symbols = [{"address": 1, "name": name, "stack_size": usage}]
+    if missing:
+        symbols[0]["callees"] = [{"from": 1, "to": 2}]
+        symbols.append({"address": 2, "name": "unknown_stack"})
+    return json.dumps({"no_tag": {"functions": symbols, "stack_report": {name: entry}}})
+
+
+class TestOverviewRegistration(unittest.TestCase):
+    def test_cli_options(self):
+        parser = argparse.ArgumentParser()
+        puncover_overview.register(parser.add_subparsers(), "puncover_overview")
+        args = parser.parse_args([
+            "puncover_overview", "--run", "e7a-lto-on", "--run", "e7a-lto-off",
+            "--function", "main", "--report-title", "Crypto comparison",
+        ])
+        self.assertEqual(args.run, ["e7a-lto-on", "e7a-lto-off"])
+        self.assertEqual(args.function, ["main"])
+        self.assertEqual(args.report_title, "Crypto comparison")
+        self.assertIs(args.func, puncover_overview.command)
+
+
+@unittest.skipUnless(HAS_CIKIT, "cikit extra not installed")
+class TestPuncoverOverview(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.env = FakeEnv(Path(self.temp.name))
+
+    def test_aggregate_runs_and_register_all_exports(self):
+        self.env.add("lto-on", "puncover.json", _report("main", 14184, 16384, missing=True),
+                     ArtifactType.METADATA)
+        self.env.add("lto-on", "report.rst", "Individual report", ArtifactType.RST)
+        self.env.add("lto-off", "puncover.json", _report("main", 13920), ArtifactType.METADATA)
+        self.env.add("other", "unrelated.json", "{}", ArtifactType.METADATA)
+        args = argparse.Namespace(run=[], function=[], report_title="Crypto comparison")
+        rst = puncover_overview.generate(self.env, args)
+        exports = {item.target_name: item for item in self.env.get_artifacts(run=self.env.name)}
+        self.assertEqual(set(exports), {"overview.rst", "puncover_overview.csv",
+                                        "puncover_overview.json"})
+        result = json.loads(exports["puncover_overview.json"].path.read_text(encoding="utf-8"))
+        self.assertEqual(result["schema_version"], 1)
+        off, on = result["rows"]
+        self.assertEqual(off["run"], "lto-off")
+        self.assertIsNone(off["stack_limit_bytes"])
+        self.assertTrue(off["stack_analysis_complete"])
+        self.assertEqual(on["stack_usage_bytes"], 14184)
+        self.assertEqual(on["stack_reserve_bytes"], 2200)
+        self.assertEqual(on["stack_usage_percent"], 86.57)
+        self.assertFalse(on["stack_analysis_complete"])
+        self.assertEqual(on["stack_missing_sizes"], 1)
+        with exports["puncover_overview.csv"].path.open(encoding="utf-8", newline="") as stream:
+            csv_rows = list(csv.DictReader(stream))
+        self.assertEqual(csv_rows[0]["stack_limit_bytes"], "")
+        self.assertEqual(csv_rows[1]["stack_usage_bytes"], "14184")
+        rendered = rst.path.read_text(encoding="utf-8")
+        for value in ("Crypto comparison", "**Incomplete**", "n/a", "14184",
+                      ":doc:`lto-on", ":download:`JSON", "puncover_overview.csv"):
+            self.assertIn(value, rendered)
+        # Repeated generation must not treat overview JSON as an input report.
+        self.assertEqual(len(puncover_overview.collect(self.env)[0]), 2)
+
+    def test_selection_missing_function_and_zero(self):
+        self.env.add("a", "puncover.json", _report("main", 0), ArtifactType.METADATA)
+        self.env.add("b", "puncover.json", _report("boot_go", 32), ArtifactType.METADATA)
+        self.env.add("c", "puncover.json", _report("main", 77), ArtifactType.METADATA)
+        rows, _ = puncover_overview.collect(self.env, ["a", "b"], ["main"])
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["stack_usage_bytes"], 0)
+        self.assertIsNone(rows[1]["stack_usage_bytes"])
+        self.assertIsNone(rows[1]["stack_analysis_complete"])
+        with self.assertRaisesRegex(CiToolsError, "No stack report for function"):
+            puncover_overview.collect(self.env, ["a", "b"], ["typo"])
+
+    def test_budget_violation_is_retained(self):
+        self.env.add("over", "puncover.json", _report("main", 100, limit=80),
+                     ArtifactType.METADATA)
+        rows, _ = puncover_overview.collect(self.env)
+        self.assertTrue(rows[0]["stack_budget_exceeded"])
+        self.assertEqual(rows[0]["stack_reserve_bytes"], -20)
+
+    def test_missing_and_conflicting_runs(self):
+        with self.assertRaises(CiToolsError):
+            puncover_overview.collect(self.env)
+        self.env.add("a", "puncover.json", _report("main", 32), ArtifactType.METADATA)
+        with self.assertRaises(CiToolsError):
+            puncover_overview.collect(self.env, ["absent"])
+        self.env.name = "a"
+        with self.assertRaises(CiToolsError):
+            puncover_overview.collect(self.env)
+
+    def test_invalid_report_is_not_silently_ignored(self):
+        self.env.add("a", "puncover.json", "{}", ArtifactType.METADATA)
+        with self.assertRaisesRegex(CiToolsError, "run 'a'"):
+            puncover_overview.collect(self.env)
+
+    def test_duplicate_report_is_rejected(self):
+        artifact = self.env.add("a", "puncover.json", _report("main", 1), ArtifactType.METADATA)
+        duplicate = artifact.path.with_name("duplicate.json")
+        shutil.copyfile(artifact.path, duplicate)
+        self.env.registry.add(Artifact(duplicate, artifact.target_name,
+                                       artifact.artifact_type, artifact.run))
+        with self.assertRaisesRegex(CiToolsError, "Multiple Puncover"):
+            puncover_overview.collect(self.env)

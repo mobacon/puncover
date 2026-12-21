@@ -84,7 +84,24 @@ cikit --name firmware puncover --elf build/app.elf --build-dir build --function 
 
 Use `--gcc-tools-base` if the GCC tools are not on PATH.
 The command registers a fresh `puncover.json` metadata artifact for the active run.
-Stack budget evaluation and RST reports are not yet implemented.
+The command also evaluates requested stack budgets and registers an individual RST report.
+Static stack estimates are not proven upper bounds; known analysis gaps are reported explicitly.
+
+Use the overview command to compare registered Puncover reports across logical cikit runs:
+
+```bash
+cikit puncover_overview
+cikit puncover_overview --run firmware-a --run firmware-b --function main
+```
+
+By default, the overview includes all registered Puncover runs and all functions reported by them.
+Use repeatable `--run` and `--function` options to restrict the comparison.
+The overview must use a separate run alias from its input analyses.
+It reads the original JSON reports from the local cikit artifact registry and does not rebuild or analyze ELF files.
+It registers `overview.rst`, `puncover_overview.csv`, and `puncover_overview.json` with estimates, budgets, reserves, utilization and analysis diagnostics.
+Missing function reports appear as unavailable and are not treated as zero stack usage.
+Budget violations and incomplete analyses are retained in the overview without failing the aggregation itself.
+If the input runs were executed in different CI jobs, restore their registered artifacts before generating the overview.
 
 
 ## Running Tests Locally
