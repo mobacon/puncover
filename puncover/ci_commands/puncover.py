@@ -57,10 +57,11 @@ def generate(env, args):
 
 def run(env, status, args):
     """Execute the analysis in a cikit section."""
-    from cikit import CiSection
+    from cikit import CiOptionalSection, CiSection
     from cikit.errors import CiToolsError
 
     from puncover.ci_commands._metrics import evaluate
+    from puncover.ci_commands._report import create_timelines, write_rst
 
     with CiSection("Analyze ELF and stack usage", status=status):
         artifact = generate(env, args)
@@ -69,8 +70,15 @@ def run(env, status, args):
         report = json.loads(artifact.path.read_text(encoding="utf-8"))["no_tag"]
         metrics, errors = evaluate(report, args.function)
         env.data_update(metrics)
-        if errors:
-            raise CiToolsError("; ".join(errors))
+    if args.timeline_limit != 0:
+        with CiOptionalSection("Create stack timelines", status=status):
+            create_timelines(env, metrics, args.timeline_limit)
+
+    with CiSection("Generate Puncover RST report", status=status):
+        write_rst(env, artifact, report, metrics, errors, args)
+
+    if errors:
+        raise CiToolsError("; ".join(errors))
 
 
 def command(args):
@@ -78,6 +86,16 @@ def command(args):
     from cikit.ci import run_ci_script
 
     return run_ci_script("puncover", lambda env, status: run(env, status, args), args=args)
+
+
+def _timeline_limit(value):
+    """Parse a non-negative timeline limit without importing cikit."""
+    import argparse
+
+    limit = int(value)
+    if limit < 0:
+        raise argparse.ArgumentTypeError("Timeline limit must be non-negative.")
+    return limit
 
 
 def register(subparsers, name):
@@ -91,5 +109,7 @@ def register(subparsers, name):
         "--function", action="append", default=[], help="Function or function:::stack_limit."
     )
     parser.add_argument("--verbose-stack-usage", action="store_true")
-    parser.add_argument("--report-title", help="Title for the future RST report.")
+    parser.add_argument("--report-title", help="RST report title (default: Puncover Report).")
+    parser.add_argument("--timeline-limit", type=_timeline_limit,
+                        help="Maximum timeline entries (0 disables).")
     parser.set_defaults(func=command)
