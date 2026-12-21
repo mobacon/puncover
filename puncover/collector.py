@@ -1,4 +1,3 @@
-import fnmatch
 import os
 import pathlib
 import re
@@ -239,22 +238,27 @@ class Collector:
         r"^(.*?\.[ch](pp)?):(\d+):(\d+):([^\t]+)\t+(\d+)\s+([a-z,]+)"
     )
 
-    def parse_stack_usage_line(self, line):
+    def _parse_stack_usage_record(self, line):
+        """Parse a GCC stack-usage record without assigning it to a symbol."""
         match = self.parse_stack_usage_line_pattern.match(line)
         if not match:
+            return None
+
+        return (
+            self.source_path(match.group(1)),
+            int(match.group(3)),
+            match.group(5),
+            int(match.group(6)),
+            match.group(7),
+        )
+
+    def parse_stack_usage_line(self, line):
+        record = self._parse_stack_usage_record(line)
+        if record is None:
             return False
 
-        file = self.source_path(match.group(1))
-
-        # some build systems will emit absolute paths in the .su file, handle that case here by
-        # stripping all but the last path segment
-        base_file_name = pathlib.PurePath(file).name
-
-        line = int(match.group(3))
-        symbol_name = match.group(5)
-        stack_size = int(match.group(6))
-        stack_qualifier = match.group(7)
-        return self.add_stack_usage(base_file_name, line, symbol_name, stack_size, stack_qualifier)
+        file, line, symbol_name, stack_size, stack_qualifier = record
+        return self.add_stack_usage(file, line, symbol_name, stack_size, stack_qualifier)
 
     # TODO: handle operators, e.g. String::operator=(char const*)
     # TODO: handle templates, e.g. void LinkedList<T>::clear() [with T = Loggable]
@@ -327,62 +331,168 @@ class Collector:
         simplified_b = self.display_name_simplified(b)
         return simplified_a == simplified_b
 
-    gcc_clone_number_pattern = re.compile(r"(\.(?:constprop|isra|part))\.\d+$")
+    gcc_clone_suffix_pattern = re.compile(r"(?:\.(?:constprop|isra|part|lto_priv)(?:\.\d+)?)+$")
+    gcc_clone_component_pattern = re.compile(r"(\.(?:constprop|isra|part|lto_priv))(\.\d+)?")
 
-    def add_stack_usage(self, base_file_name, line, symbol_name, stack_size, stack_qualifier):
-        basename_symbols = [
-            s
-            for s in self.symbols.values()
-            if s.get(BASE_FILE) == base_file_name and s.get(TYPE) != TYPE_VARIABLE
-        ]
-        # Prefer exact names over source lines, as several clones can share a line.
-        matches = [s for s in basename_symbols if symbol_name in (s.get(NAME), s.get(DISPLAY_NAME))]
+    @classmethod
+    def gcc_clone_names_match(cls, elf_name, su_name, lto=False):
+        """Match GCC's abbreviated clone names without ignoring explicit clone numbers."""
+        suffix = cls.gcc_clone_suffix_pattern.search(elf_name)
+        if not suffix:
+            return False
+
+        pattern = re.escape(elf_name[: suffix.start()])
+        for clone, number in cls.gcc_clone_component_pattern.findall(suffix.group()):
+            component = re.escape(clone)
+            if number:
+                component += rf"(?:{re.escape(number)})?"
+            # GCC LTO stack reports can omit the private-linkage suffix entirely.
+            if lto and clone == ".lto_priv":
+                component = rf"(?:{component})?"
+            pattern += component
+        return re.fullmatch(pattern, su_name) is not None
+
+    @staticmethod
+    def _stack_source_rank(file, symbol):
+        """Rank full/suffix source-path matches above a basename-only match."""
+        if symbol.get(BASE_FILE) != file.name:
+            return 0
+        path = symbol.get(PATH)
+        if path:
+
+            def parts(value):
+                # enhance() can make the ELF path relative to the source root.
+                value = re.sub(r"^[A-Za-z][:_]/", "", value.as_posix())
+                return value.strip("/").split("/")
+
+            expected = parts(file)
+            actual = parts(path)
+            common = min(len(expected), len(actual))
+            if common > 1 and expected[-common:] == actual[-common:]:
+                return 2
+        return 1
+
+    def _stack_usage_match(self, file, line, symbol_name, lto=False):
+        """Return a unique symbol and match rank, or report ambiguity."""
+        functions = [s for s in self.symbols.values() if s.get(TYPE) != TYPE_VARIABLE]
+        local = [s for s in functions if s.get(BASE_FILE) == file.name]
+        candidates = functions if lto else local
+
+        # Match the full symbol name before considering abbreviations. In LTO
+        # reports, however, an omitted private suffix can look like an exact
+        # match for a different function. Prefer name matches in the source
+        # file before attempting the path-independent fallback.
+        matches = []
+        rank = 0
+        for pool in (local, candidates) if lto else (local,):
+            matches = [s for s in pool if symbol_name == s.get(NAME)]
+            rank = 4
+            if not matches:
+                matches = [s for s in pool if symbol_name == s.get(DISPLAY_NAME)]
+                rank = 3
+            if not matches and pool is local:
+                matches = [
+                    s for s in pool if self.display_names_match(symbol_name, s.get(DISPLAY_NAME))
+                ]
+                rank = 2
+            if not matches:
+                matches = [
+                    s
+                    for s in pool
+                    if any(
+                        name and self.gcc_clone_names_match(name, symbol_name, lto)
+                        for name in (s.get(NAME), s.get(DISPLAY_NAME))
+                    )
+                ]
+                rank = 1
+            if matches:
+                if lto and pool is candidates and rank > 1:
+                    # Without a matching source file, an exact name might
+                    # also be a private clone whose suffix GCC omitted.
+                    matches.extend(
+                        s
+                        for s in pool
+                        if all(s is not match for match in matches)
+                        and any(
+                            name and self.gcc_clone_names_match(name, symbol_name, lto)
+                            for name in (s.get(NAME), s.get(DISPLAY_NAME))
+                        )
+                    )
+                break
         if not matches:
+            # Keep the legacy line-only fallback for unnamed entries, but do
+            # not infer identities from unreliable LTO source locations.
             matches = [
                 s
-                for s in basename_symbols
-                if self.display_names_match(symbol_name, s.get(DISPLAY_NAME))
-            ]
-        if not matches:
-            # GCC may omit the final clone number in .su files. Match only
-            # that difference, never different numbered clones or clone kinds.
-            matches = [
-                s
-                for s in basename_symbols
-                if any(
-                    name
-                    and self.gcc_clone_number_pattern.sub(r"\1", name) == symbol_name
-                    and name != symbol_name
-                    for name in (s.get(NAME), s.get(DISPLAY_NAME))
-                )
-            ]
-        if not matches:
-            # A source line alone does not distinguish an optimized-out function
-            # from a surviving clone. Keep the fallback only for unnamed entries.
-            matches = [
-                s
-                for s in basename_symbols
-                if s.get(LINE) == line
+                for s in local
+                if not lto
+                and s.get(LINE) == line
                 and (not (s.get(NAME) or s.get(DISPLAY_NAME)) or symbol_name == "0")
             ]
-        ambiguous = len(matches) > 1
-        if ambiguous:
-            matches = [s for s in matches if s.get(LINE) == line]
-        if len(matches) == 1:
-            symbol = matches[0]
-            symbol[STACK_SIZE] = stack_size
-            symbol[STACK_QUALIFIERS] = stack_qualifier
-            return True
+            rank = 0
 
+        ambiguous = len(matches) > 1
+        if matches:
+            source_rank = max(self._stack_source_rank(file, s) for s in matches)
+            matches = [s for s in matches if self._stack_source_rank(file, s) == source_rank]
+            # In LTO builds DWARF lines may describe an inlined callee rather
+            # than the actual function. Do not use them to guess a clone.
+            if len(matches) > 1 and not lto:
+                matches = [s for s in matches if s.get(LINE) == line]
+            if len(matches) == 1:
+                return matches[0], (rank, source_rank)
+
+        self._unmatched_stack_usage(file, line, symbol_name, ambiguous)
+        return None, None
+
+    def _unmatched_stack_usage(self, file, line, symbol_name, ambiguous=False):
+        """Report an unassigned stack-usage record."""
         self.unmatched_stack_usage_count += 1
-        # The linker can discard functions which still have entries in .su files.
-        # Summarize unmatched records, but always report ambiguous assignments.
-        location = f"{base_file_name}:{line}:{symbol_name}"
+        location = f"{file.name}:{line}:{symbol_name}"
         if ambiguous:
             warning(f"Ambiguous stack-usage entry for {location}; no unique ELF symbol")
         elif self.verbose_stack_usage:
             warning(f"Couldn't find symbol for {location} - may be optimized out?")
-        return False
+
+    def add_stack_usage(self, base_file_name, line, symbol_name, stack_size, stack_qualifier):
+        file = self.source_path(base_file_name)
+        symbol, _ = self._stack_usage_match(file, line, symbol_name)
+        if symbol is None:
+            return False
+
+        symbol[STACK_SIZE] = stack_size
+        symbol[STACK_QUALIFIERS] = stack_qualifier
+        return True
+
+    def _parse_lto_stack_usage(self, files):
+        """Match final LTO records in a batch to detect competing assignments."""
+        assignments = {}
+        for file in files:
+            with file.open(encoding="utf-8") as source:
+                for line in source:
+                    record = self._parse_stack_usage_record(line)
+                    if record is None:
+                        continue
+                    symbol, rank = self._stack_usage_match(*record[:3], lto=True)
+                    if symbol is not None:
+                        assignments.setdefault(id(symbol), []).append((rank, symbol, record))
+
+        for candidates in assignments.values():
+            best_rank = max(rank for rank, _, _ in candidates)
+            best = [entry for entry in candidates if entry[0] == best_rank]
+            if len(best) == 1:
+                _, symbol, record = best[0]
+                symbol[STACK_SIZE], symbol[STACK_QUALIFIERS] = record[3:]
+            else:
+                warning(
+                    f"Ambiguous LTO stack-usage records for {best[0][1].get(NAME)}; "
+                    "no unique stack-usage record"
+                )
+            for rank, _, record in candidates:
+                if len(best) != 1 or rank != best_rank:
+                    self.unmatched_stack_usage_count += 1
+                    if self.verbose_stack_usage:
+                        warning(f"Unused LTO stack-usage record: {record[0]}:{record[1]}:{record[2]}")
 
     windows_path_pattern = re.compile(r"^([a-zA-Z])(:)([\\/])(.+)$")
 
@@ -430,32 +540,54 @@ class Collector:
         self.parse_assembly_text("".join(self.gcc_tools.get_assembly_lines(elf_file)))
         self.elf_mtime = os.path.getmtime(elf_file)
 
-    def parse_su_dir(self, su_dir):
-        def gen_find(filepat, top):
-            for path, dirlist, filelist in os.walk(top):
-                for name in fnmatch.filter(filelist, filepat):
-                    yield os.path.join(path, name)
+    lto_stack_usage_pattern = re.compile(r"\.ltrans\d+\.ltrans\.su$")
 
-        def gen_open(filenames):
-            for name in filenames:
-                yield open(name)
+    def _stack_usage_files(self, su_dir, elf_file):
+        """Select only final LTO partitions belonging to the analyzed ELF."""
+        files = sorted(pathlib.Path(su_dir).rglob("*.su"))
+        lto_files = [file for file in files if self.lto_stack_usage_pattern.search(file.name)]
+        if elf_file:
+            elf = pathlib.Path(elf_file).resolve()
+            prefix_files = [
+                file
+                for file in lto_files
+                if self.lto_stack_usage_pattern.sub("", file.name) == elf.name
+            ]
+            matching = [file for file in prefix_files if file.parent.resolve() == elf.parent]
+            # A separate --build_dir may contain copied .su files. Only accept
+            # a single location, and never another target directory alongside
+            # an ELF located within the analyzed build tree.
+            if not matching and not elf.is_relative_to(pathlib.Path(su_dir).resolve()):
+                parents = {file.parent.resolve() for file in prefix_files}
+                if len(parents) == 1:
+                    matching = prefix_files
+                elif len(parents) > 1:
+                    warning(f"Ambiguous LTO stack-usage locations for {elf.name}")
+                    return [], False
 
-        def gen_cat(sources):
-            for s in sources:
-                for item in s:
-                    yield item
+            if matching:
+                print(f"Using {len(matching)} final LTO stack-usage file(s) for {elf.name}")
+                return matching, True
 
-        def get_stack_usage_lines(su_dir):
-            names = gen_find("*.su", su_dir)
-            files = gen_open(names)
-            lines = gen_cat(files)
-            return lines
+        # Do not mix final LTO records from other targets into normal builds.
+        return [file for file in files if file not in lto_files], False
 
+    def parse_su_dir(self, su_dir, elf_file=None):
+        """Parse final LTO stack usage when available, otherwise compilation-unit data."""
         if su_dir:
             print("parsing stack usages starting at %s" % su_dir)
             self.unmatched_stack_usage_count = 0
-            for line in get_stack_usage_lines(su_dir):
-                self.parse_stack_usage_line(line)
+            files, lto = self._stack_usage_files(su_dir, elf_file)
+            if lto:
+                for symbol in self.all_functions():
+                    symbol.pop(STACK_SIZE, None)
+                    symbol.pop(STACK_QUALIFIERS, None)
+                self._parse_lto_stack_usage(files)
+            else:
+                for file in files:
+                    with file.open(encoding="utf-8") as source:
+                        for line in source:
+                            self.parse_stack_usage_line(line)
             if self.unmatched_stack_usage_count:
                 warning(
                     f"{self.unmatched_stack_usage_count} stack-usage entries could not be "

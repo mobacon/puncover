@@ -47,6 +47,13 @@ This tells GCC to generate stack usage files (.su) for each compilation unit.
 
 For puncover to evaluate these .su files the `--build_dir` option needs to point to the build folder of the firmware.
 
+For GCC LTO builds, final `<ELF filename>.ltrans<N>.ltrans.su` files take precedence over compilation-unit `.su` files.
+If matching final LTO files are available, only these files are used, including all LTO partitions belonging to the ELF.
+Keep the final LTO files from the same clean build as the ELF, since obsolete partitions of the same target cannot be distinguished reliably by filename.
+Unrelated targets' LTO files are ignored.
+For final LTO records, a unique symbol name (including GCC clone suffixes) can also be matched when the DWARF source path differs due to inlining.
+Ambiguous symbols or competing, equally ranked final records are left without stack-usage data.
+
 Stack-usage entries which cannot be assigned to an ELF symbol are summarized, as
 the linker may have discarded the corresponding functions.
 Use `--verbose-stack-usage` to see individual unmatched entries.

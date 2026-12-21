@@ -470,6 +470,201 @@ $t():
         self.assertFalse(c.parse_stack_usage_line("foo.c:10:1:foo.constprop\t64\tstatic"))
         self.assertNotIn(collector.STACK_SIZE, clone)
 
+    def test_stack_usage_matches_combined_clone_components(self):
+        c = Collector(None)
+        clone = c.add_symbol("foo.constprop.0.isra.2", "100", file="foo.c")
+        self.assertFalse(c.parse_stack_usage_line("foo.c:10:1:foo.constprop.1.isra\t8\tstatic"))
+        self.assertFalse(c.parse_stack_usage_line("foo.c:10:1:foo.constprop.isra.1\t8\tstatic"))
+        self.assertTrue(c.parse_stack_usage_line("foo.c:10:1:foo.constprop.isra\t32\tstatic"))
+        self.assertEqual(clone[collector.STACK_SIZE], 32)
+
+    def test_lto_stack_usage_uses_only_partitions_of_analyzed_elf(self):
+        c = Collector(None)
+        main = c.add_symbol("main", "100", file="app.c", type="function")
+        missing = c.add_symbol("missing", "200", file="app.c", type="function")
+        clone = c.add_symbol("foo.lto_priv.0", "300", file="wrong.h", type="function")
+        combined = c.add_symbol("bar.constprop.0.isra.0", "400", file="wrong.c", type="function")
+        exact = c.add_symbol("baz", "500", file="inlined.c", type="function")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            target = root / "target"
+            target.mkdir()
+            foreign = root / "foreign"
+            foreign.mkdir()
+            (root / "app.c.su").write_text(
+                "app.c:1:1:main\t32\tstatic\napp.c:2:1:missing\t20\tstatic\n",
+                encoding="utf-8",
+            )
+            (target / "app.elf.ltrans0.ltrans.su").write_text(
+                "app.c:1:1:main\t320\tstatic\nfoo.h:2:1:foo\t0\tstatic\n",
+                encoding="utf-8",
+            )
+            (target / "app.elf.ltrans1.ltrans.su").write_text(
+                "bar.c:3:1:bar.constprop.isra\t112\tstatic\nbaz.c:4:1:baz\t48\tstatic\n",
+                encoding="utf-8",
+            )
+            (target / "other.elf.ltrans0.ltrans.su").write_text(
+                "app.c:1:1:main\t999\tstatic\n", encoding="utf-8"
+            )
+            (foreign / "app.elf.ltrans0.ltrans.su").write_text(
+                "app.c:1:1:main\t888\tstatic\n", encoding="utf-8"
+            )
+            c.parse_su_dir(root, target / "app.elf")
+
+        self.assertEqual(main[collector.STACK_SIZE], 320)
+        self.assertEqual(clone[collector.STACK_SIZE], 0)
+        self.assertEqual(combined[collector.STACK_SIZE], 112)
+        self.assertEqual(exact[collector.STACK_SIZE], 48)
+        self.assertNotIn(collector.STACK_SIZE, missing)
+        self.assertEqual(c.unmatched_stack_usage_count, 0)
+
+    def test_non_lto_stack_usage_ignores_foreign_lto_and_path_mismatches(self):
+        c = Collector(None)
+        main = c.add_symbol("main", "100", file="app.c", type="function")
+        other = c.add_symbol("other", "200", file="other.c", type="function")
+        private = c.add_symbol("foo.lto_priv.0", "300", file="app.c", type="function")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            (root / "app.c.su").write_text(
+                "app.c:1:1:main\t32\tstatic\n"
+                "discarded.c:1:1:other\t88\tstatic\n"
+                "app.c:2:1:foo\t12\tstatic\n",
+                encoding="utf-8",
+            )
+            (root / "other.elf.ltrans0.ltrans.su").write_text(
+                "app.c:1:1:main\t999\tstatic\n", encoding="utf-8"
+            )
+            c.parse_su_dir(root, root / "app.elf")
+        self.assertEqual(main[collector.STACK_SIZE], 32)
+        self.assertNotIn(collector.STACK_SIZE, other)
+        self.assertNotIn(collector.STACK_SIZE, private)
+
+    def test_lto_stack_usage_rejects_ambiguous_path_and_clone(self):
+        c = Collector(None)
+        symbols = [
+            c.add_symbol("foo", "100", file="a.c", line=10),
+            c.add_symbol("foo", "200", file="b.c", line=20),
+            c.add_symbol("bar.isra.0", "300", file="bar.c", line=10),
+            c.add_symbol("bar.isra.1", "400", file="bar.c", line=20),
+        ]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            (root / "app.elf.ltrans0.ltrans.su").write_text(
+                "wrong.c:10:1:foo\t16\tstatic\nbar.c:10:1:bar.isra\t32\tstatic\n",
+                encoding="utf-8",
+            )
+            c.parse_su_dir(root, root / "app.elf")
+        for symbol in symbols:
+            self.assertNotIn(collector.STACK_SIZE, symbol)
+        self.assertEqual(c.unmatched_stack_usage_count, 2)
+
+    def test_lto_stack_usage_prefers_source_path_for_duplicate_names(self):
+        c = Collector(None)
+        a = c.add_symbol("foo", "100", file="a/foo.c", line=15)
+        b = c.add_symbol("foo", "200", file="b/foo.c", line=15)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            (root / "app.elf.ltrans0.ltrans.su").write_text(
+                "D:/project/b/foo.c:10:1:foo\t16\tstatic\n",
+                encoding="utf-8",
+            )
+            c.parse_su_dir(root, root / "app.elf")
+        self.assertNotIn(collector.STACK_SIZE, a)
+        self.assertEqual(b[collector.STACK_SIZE], 16)
+
+    def test_lto_stack_usage_rejects_competing_records_and_prefers_exact_name(self):
+        c = Collector(None)
+        ambiguous = c.add_symbol("foo", "100", file="inlined.c")
+        clone = c.add_symbol("bar.isra.1", "200", file="bar.c")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            (root / "app.elf.ltrans0.ltrans.su").write_text(
+                "a.c:1:1:foo\t16\tstatic\nbar.c:1:1:bar.isra.1\t32\tstatic\n",
+                encoding="utf-8",
+            )
+            (root / "app.elf.ltrans1.ltrans.su").write_text(
+                "b.c:1:1:foo\t64\tstatic\nbar.c:1:1:bar.isra\t128\tstatic\n",
+                encoding="utf-8",
+            )
+            c.parse_su_dir(root, root / "app.elf")
+        self.assertNotIn(collector.STACK_SIZE, ambiguous)
+        self.assertEqual(clone[collector.STACK_SIZE], 32)
+        self.assertEqual(c.unmatched_stack_usage_count, 3)
+
+    def test_lto_stack_usage_prefers_exact_elf_symbol_over_clone(self):
+        c = Collector(None)
+        original = c.add_symbol("foo", "100", file="foo.c")
+        private = c.add_symbol("foo.lto_priv.0", "200", file="foo.c")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            (root / "app.elf.ltrans0.ltrans.su").write_text(
+                "foo.c:1:1:foo\t16\tstatic\n",
+                encoding="utf-8",
+            )
+            c.parse_su_dir(root, root / "app.elf")
+        self.assertEqual(original[collector.STACK_SIZE], 16)
+        self.assertNotIn(collector.STACK_SIZE, private)
+
+    def test_lto_private_clone_does_not_match_exact_name_in_another_file(self):
+        c = Collector(None)
+        original = c.add_symbol("foo", "100", file="a.c")
+        private = c.add_symbol("foo.lto_priv.0", "200", file="b.c")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            (root / "app.elf.ltrans0.ltrans.su").write_text(
+                "a.c:1:1:foo\t16\tstatic\nb.c:1:1:foo\t32\tstatic\n",
+                encoding="utf-8",
+            )
+            c.parse_su_dir(root, root / "app.elf")
+        self.assertEqual(original[collector.STACK_SIZE], 16)
+        self.assertEqual(private[collector.STACK_SIZE], 32)
+
+    def test_lto_private_clone_and_exact_name_without_source_match_are_ambiguous(self):
+        c = Collector(None)
+        original = c.add_symbol("foo", "100", file="a.c")
+        private = c.add_symbol("foo.lto_priv.0", "200", file="b.c")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            (root / "app.elf.ltrans0.ltrans.su").write_text(
+                "unknown.c:1:1:foo\t16\tstatic\n",
+                encoding="utf-8",
+            )
+            c.parse_su_dir(root, root / "app.elf")
+        self.assertNotIn(collector.STACK_SIZE, original)
+        self.assertNotIn(collector.STACK_SIZE, private)
+
+    def test_lto_stack_usage_accepts_separate_build_dir_if_unique(self):
+        c = Collector(None)
+        main = c.add_symbol("main", "100", file="app.c")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            build = root / "build"
+            build.mkdir()
+            (build / "app.elf.ltrans0.ltrans.su").write_text(
+                "app.c:1:1:main\t320\tstatic\n", encoding="utf-8"
+            )
+            c.parse_su_dir(build, root / "app.elf")
+        self.assertEqual(main[collector.STACK_SIZE], 320)
+
+    def test_lto_stack_usage_rejects_ambiguous_separate_build_dir(self):
+        c = Collector(None)
+        main = c.add_symbol("main", "100", file="app.c")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            build = root / "build"
+            for subdir in ("a", "b"):
+                target = build / subdir
+                target.mkdir(parents=True)
+                (target / "app.elf.ltrans0.ltrans.su").write_text(
+                    "app.c:1:1:main\t320\tstatic\n", encoding="utf-8"
+                )
+            (build / "app.c.su").write_text(
+                "app.c:1:1:main\t32\tstatic\n", encoding="utf-8"
+            )
+            c.parse_su_dir(build, root / "app.elf")
+        self.assertNotIn(collector.STACK_SIZE, main)
+
     def test_stack_usage_unmatched_entries_are_summarized(self):
         c = Collector(None)
         matched = c.add_symbol("kept", "00000100", file="foo.c", type="function")
