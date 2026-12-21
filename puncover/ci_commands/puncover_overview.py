@@ -15,7 +15,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from puncover.ci_commands._metrics import evaluate
-from puncover.ci_commands._report import _escape
+from puncover.ci_commands._report import (
+    _analysis_status, _budget_status, _cycle_status, _escape, _interpretation_block, _value,
+)
 from puncover.ci_commands.puncover import REPORT_FILENAME
 
 
@@ -121,23 +123,19 @@ def collect(env, selected_runs=(), selected_functions=()):
     return rows, artifacts
 
 
-def _value(value):
-    """Represent unavailable metrics distinctly from zero and false."""
-    return "n/a" if value is None else str(value)
-
-
 def _diagnostics(row):
     """Format known analysis gaps for the overview table."""
     complete = row["stack_analysis_complete"]
     if complete is None:
         return "Unavailable", "n/a"
     details = (
-        f"Missing: {row['stack_missing_sizes']}; "
-        f"Unresolved: {row['stack_unresolved_calls']}; "
-        f"Unbounded: {row['stack_unbounded_sizes']}; "
-        f"Cycle: {'yes' if row['stack_cycle_detected'] else 'no'}"
+        f"Missing: {_value(row['stack_missing_sizes'])}; "
+        f"Unresolved: {_value(row['stack_unresolved_calls'])}; "
+        f"Unbounded: {_value(row['stack_unbounded_sizes'])}; "
+        f"Cycle: {_cycle_status(row['stack_cycle_detected'])}"
     )
-    return "Complete" if complete else "**Incomplete**", details
+    status = _analysis_status(complete)
+    return status if complete else f"**{status}**", details
 
 
 def _write_rst(env, path, rows, reports, exports, title):
@@ -158,10 +156,10 @@ def _write_rst(env, path, rows, reports, exports, title):
     )
     headers = [
         "Run",
-        "Stack [B]",
+        "Stack estimate [B]",
         "Limit [B]",
-        "Reserve [B]",
-        "Usage [%]",
+        "Estimated reserve [B]",
+        "Estimated usage [%]",
         "Budget",
         "Analysis",
         "Diagnostics",
@@ -180,10 +178,9 @@ def _write_rst(env, path, rows, reports, exports, title):
                 report_path = paths.report_path(individual[run]).with_suffix("").as_posix()
                 label = f":doc:`{label} </{report_path}>`"
             complete, diagnostics = _diagnostics(row)
-            exceeded = row["stack_budget_exceeded"]
-            budget = (
-                "n/a" if exceeded is None else ("**Exceeded**" if exceeded else "Within estimate")
-            )
+            budget = _budget_status(row["stack_budget_exceeded"], row["stack_analysis_complete"])
+            if budget == "Exceeded":
+                budget = f"**{budget}**"
             source = f":download:`JSON <{paths.rst_artifact(reports[run])}>`"
             values = [
                 _value(row["stack_usage_bytes"]),
@@ -208,6 +205,7 @@ def _write_rst(env, path, rows, reports, exports, title):
             ]
         )
         document.add_block(toctree)
+    document.add_block(_interpretation_block())
     document.add_block(artifact_links_block(exports, title="Overview exports"))
     path.write_text(document.text(), encoding="utf-8")
 

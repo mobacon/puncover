@@ -14,7 +14,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from puncover.ci_commands import puncover_overview
+from puncover.ci_commands import _report as report_renderer, puncover_overview
+from puncover.ci_commands._metrics import evaluate
 
 try:
     from cikit.artifacts import Artifact, ArtifactRegistry, ArtifactType
@@ -78,6 +79,38 @@ class TestOverviewRegistration(unittest.TestCase):
         self.assertIs(args.func, puncover_overview.command)
 
 
+class TestReportStatus(unittest.TestCase):
+    def test_analysis_and_budget_are_independent(self):
+        for complete in (True, False):
+            for exceeded in (True, False):
+                with self.subTest(complete=complete, exceeded=exceeded):
+                    rows = dict(report_renderer._evaluation_rows({
+                        "stack_analysis_complete": complete,
+                        "stack_budget_exceeded": exceeded,
+                        "stack_usage_bytes": 100,
+                        "stack_limit_bytes": 80 if exceeded else 120,
+                        "stack_missing_sizes": 0 if complete else 1,
+                        "stack_cycle_detected": False,
+                    }))
+                    self.assertEqual(rows["Analysis"], "Complete" if complete else "Incomplete")
+                    self.assertEqual(rows["Budget"], "Exceeded" if exceeded else "Within estimate")
+                    self.assertEqual(rows["Missing stack sizes"], "0" if complete else "1")
+                    self.assertEqual(rows["Call graph cycle"], "No")
+
+    def test_unavailable_values_are_not_zero(self):
+        unavailable = dict(report_renderer._evaluation_rows({}))
+        self.assertEqual(unavailable["Analysis"], "Unavailable")
+        self.assertEqual(unavailable["Budget"], "Unavailable")
+        self.assertEqual(unavailable["Call graph cycle"], "n/a")
+        self.assertEqual(unavailable["Missing stack sizes"], "n/a")
+        no_limit = dict(report_renderer._evaluation_rows({
+            "stack_analysis_complete": True, "stack_usage_bytes": 0,
+        }))
+        self.assertEqual(no_limit["Budget"], "Not set")
+        self.assertEqual(no_limit["Stack estimate [B]"], "0")
+        self.assertEqual(no_limit["Stack limit [B]"], "n/a")
+
+
 @unittest.skipUnless(HAS_CIKIT, "cikit extra not installed")
 class TestPuncoverOverview(unittest.TestCase):
     def setUp(self):
@@ -113,10 +146,44 @@ class TestPuncoverOverview(unittest.TestCase):
         self.assertEqual(csv_rows[1]["stack_usage_bytes"], "14184")
         rendered = rst.path.read_text(encoding="utf-8")
         for value in ("Crypto comparison", "**Incomplete**", "n/a", "14184",
-                      ":doc:`lto-on", ":download:`JSON", "puncover_overview.csv"):
+                      ":doc:`lto-on", ":download:`JSON", "puncover_overview.csv",
+                      "     - Within estimate", "     - Not set",
+                      "Interpreting the results", "not a safety guarantee",
+                      "They are not verified safety margins."):
             self.assertIn(value, rendered)
         # Repeated generation must not treat overview JSON as an input report.
         self.assertEqual(len(puncover_overview.collect(self.env)[0]), 2)
+
+    def test_individual_report_explains_statuses_and_diagnostics(self):
+        self.env.name = "individual"
+        raw = _report("main", 100, limit=120, missing=True)
+        report = json.loads(raw)["no_tag"]
+        artifact = self.env.add(self.env.name, "puncover.json", raw, ArtifactType.METADATA)
+        args = argparse.Namespace(report_title="Individual report", elf="app.elf",
+                                  build_dir="build", src_root=".", gcc_tools_base=None,
+                                  timeline_limit=0)
+        metrics, errors = evaluate(report, ["main:::120"])
+        rst = report_renderer.write_rst(self.env, artifact, report, metrics, errors, args)
+        rendered = rst.path.read_text(encoding="utf-8")
+        for value in ("   * - Budget", "     - Within estimate",
+                      "   * - Analysis", "     - Incomplete",
+                      "   * - Missing stack sizes", "   * - Functions with unresolved calls",
+                      "Interpreting the results", "not a safety guarantee",
+                      "This does not prove a worst-case stack bound."):
+            self.assertIn(value, rendered)
+        self.assertFalse(errors)
+
+    def test_overview_explains_exceeded_and_unavailable(self):
+        self.env.add("over", "puncover.json", _report("main", 100, limit=80, missing=True),
+                     ArtifactType.METADATA)
+        self.env.add("other", "puncover.json", _report("other", 12), ArtifactType.METADATA)
+        args = argparse.Namespace(run=[], function=["main"], report_title=None)
+        rst = puncover_overview.generate(self.env, args)
+        rendered = rst.path.read_text(encoding="utf-8")
+        self.assertIn("     - **Exceeded**", rendered)
+        self.assertIn("     - **Incomplete**", rendered)
+        self.assertIn("     - Unavailable", rendered)
+        self.assertIn("     - n/a", rendered)
 
     def test_selection_missing_function_and_zero(self):
         self.env.add("a", "puncover.json", _report("main", 0), ArtifactType.METADATA)

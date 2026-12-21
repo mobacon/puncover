@@ -23,6 +23,92 @@ def _table(title, headers, rows):
     return block
 
 
+def _analysis_status(complete):
+    """Describe known call-graph coverage independently of the stack budget."""
+    if complete is None:
+        return "Unavailable"
+    return "Complete" if complete else "Incomplete"
+
+
+def _budget_status(exceeded, complete):
+    """Describe the estimate comparison without claiming stack safety."""
+    if complete is None:
+        return "Unavailable"
+    if exceeded is None:
+        return "Not set"
+    return "Exceeded" if exceeded else "Within estimate"
+
+
+def _value(value):
+    """Distinguish unavailable data from zero and false."""
+    return "n/a" if value is None else str(value)
+
+
+def _cycle_status(cycle):
+    """Format the cycle indicator without interpreting missing data as false."""
+    return "n/a" if cycle is None else ("Yes" if cycle else "No")
+
+
+def _evaluation_rows(values):
+    """Format stack metrics and independent status labels for a function."""
+    metric_labels = (
+        ("stack_usage_bytes", "Stack estimate [B]"),
+        ("stack_limit_bytes", "Stack limit [B]"),
+        ("stack_reserve_bytes", "Estimated reserve [B]"),
+        ("stack_usage_percent", "Estimated utilization [%]"),
+        ("stack_missing_sizes", "Missing stack sizes"),
+        ("stack_unresolved_calls", "Functions with unresolved calls"),
+        ("stack_unbounded_sizes", "Unbounded stack sizes"),
+    )
+    complete = values.get("stack_analysis_complete")
+    return [
+        ("Budget", _budget_status(values.get("stack_budget_exceeded"), complete)),
+        ("Analysis", _analysis_status(complete)),
+        *[(label, _value(values.get(key))) for key, label in metric_labels],
+        ("Call graph cycle", _cycle_status(values.get("stack_cycle_detected"))),
+    ]
+
+
+def _interpretation_block():
+    """Explain how to read stack estimates, diagnostics and budget comparisons."""
+    from cikit.rst_tools import RstBlock
+
+    block = RstBlock("Interpreting the results")
+    block.extend([
+        "Static stack estimates are not proven upper bounds.",
+        "The budget comparison and the completeness of the analysis are independent.",
+        "",
+        "**Analysis**",
+        "",
+        "- Complete: No known gaps were detected in the analyzed call graph.",
+        "  This does not prove a worst-case stack bound.",
+        "- Incomplete: One or more known analysis gaps remain.",
+        "  The reported stack estimate may underestimate the actual stack requirement.",
+        "- Unavailable: No evaluable function report is available.",
+        "",
+        "**Budget**",
+        "",
+        "- Within estimate: The calculated stack estimate does not exceed the specified limit.",
+        "  This is not a safety guarantee, especially if the analysis is incomplete.",
+        "- Exceeded: The calculated estimate exceeds the specified limit.",
+        "- Not set: No stack limit was specified.",
+        "- Unavailable: No evaluable function report is available.",
+        "",
+        "Reserve and utilization are calculated from the estimate and the specified limit.",
+        "They are not verified safety margins.",
+        "Unavailable values are shown as n/a, not zero.",
+        "",
+        "**Known analysis gaps**",
+        "",
+        "- Missing stack sizes: Symbols without usable stack data, or missing symbols",
+        "  referenced by the analyzed call graph.",
+        "- Unresolved calls: Functions with indirect or otherwise unresolved calls.",
+        "- Unbounded stack sizes: Functions with dynamic stack usage and no known bound.",
+        "- Call graph cycle: A cycle was detected in the analyzed caller or callee graph.",
+    ])
+    return block
+
+
 def create_timelines(env, metrics, limit):
     """Create one chart per function with optional secondary percentage axis."""
     from cikit.macros import chart_timeline
@@ -69,15 +155,14 @@ def write_rst(env, artifact, report, metrics, errors, args):
         prefix = name + "."
         values = {key[len(prefix):]: value for key, value in metrics.items()
                   if key.startswith(prefix) and key[len(prefix):].startswith("stack_")}
-        document.add_block(_table(_escape(name), ["Metric", "Value"], [
-            (key.removeprefix("stack_").replace("_", " "), value)
-            for key, value in sorted(values.items())
-        ] or [("Evaluation", "Unavailable")]))
+        document.add_block(_table(_escape(name), ["Metric", "Value"],
+                                  _evaluation_rows(values)))
         frames = entry.get("call_stack", [])
         if frames:
             document.add_block(_table("Critical call path", ["Function", "Stack (bytes)"], [
                 (frame["function"], frame.get("stack_size", "???")) for frame in frames
             ]))
+    document.add_block(_interpretation_block())
     if args.timeline_limit != 0:
         document.add_block(timeline_artifacts_block(env.get_run_artifacts(ArtifactType.TIMELINE)))
     document.add_block(artifact_links_block([artifact], title="JSON report"))

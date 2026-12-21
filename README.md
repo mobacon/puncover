@@ -86,6 +86,12 @@ Use `--gcc-tools-base` if the GCC tools are not on PATH.
 The command registers a fresh `puncover.json` metadata artifact for the active run.
 The command also evaluates requested stack budgets and registers an individual RST report.
 Static stack estimates are not proven upper bounds; known analysis gaps are reported explicitly.
+The individual and overview RST reports distinguish budget comparisons from analysis completeness.
+A budget marked "Within estimate" only means the calculated estimate does not exceed the specified limit.
+"Complete" means no known gaps were detected in the analyzed call graph, not that stack safety is proven.
+An incomplete analysis retains the estimate and explicitly identifies missing stack data, unresolved calls,
+unbounded stack sizes or call graph cycles.
+Estimated reserve and utilization are not verified safety margins.
 
 Use the overview command to compare registered Puncover reports across logical cikit runs:
 
